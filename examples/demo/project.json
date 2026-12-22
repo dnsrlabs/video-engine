@@ -1,0 +1,23 @@
+{
+  "aspect": "9:16",
+  "scenes": [
+    {
+      "type": "2d",
+      "duration": 3,
+      "background": "#0b1d2e",
+      "layers": [
+        {"type": "circle", "color": "#3ad1ff", "size": 0.55, "from": {"y": 0.45, "scale": 0.2}, "to": {"scale": 1.6, "opacity": 0}},
+        {"type": "circle", "color": "#3ad1ff", "size": 0.55, "start": 0.8, "from": {"y": 0.45, "scale": 0.2}, "to": {"scale": 1.4, "opacity": 0.1}},
+        {"type": "text", "text": "VIDEO ENGINE", "size": 0.11, "end": 1.2, "from": {"y": 0.4, "opacity": 0}, "to": {"y": 0.45, "opacity": 1}},
+        {"type": "rect", "color": "#ff9d42", "w": 0.6, "h": 0.012, "start": 0.6, "end": 1.6, "from": {"x": -0.4, "y": 0.51}, "to": {"x": 0.5}},
+        {"type": "text", "text": "Uji animasi 2D", "size": 0.055, "color": "#ff9d42", "start": 1.0, "end": 2.0, "from": {"y": 0.56, "opacity": 0}, "to": {"opacity": 1}}
+      ]
+    },
+    {
+      "type": "3d",
+      "duration": 4,
+      "environment": "ocean",
+      "camera": {"from": [25, 14, 1.25], "to": [75, 22, 1.05]}
+    }
+  ]
+}
