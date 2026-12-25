@@ -1,0 +1,260 @@
+name: Render Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "demo = contoh bawaan, private = proyek dari video-project"
+        type: choice
+        options: [demo, private]
+        default: demo
+      project:
+        description: "Folder di video-project (hanya untuk private, pakai nama netral)"
+        type: string
+        default: "projects/p01"
+      mode:
+        type: choice
+        options: [preview, final]
+        default: preview
+      resolution:
+        description: "Hanya untuk final"
+        type: choice
+        options: [1080p, 4k]
+        default: 1080p
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: ${{ inputs.source }}
+  PROJECT: ${{ inputs.project }}
+  MODE: ${{ inputs.mode }}
+  RESOLUTION: ${{ inputs.resolution }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      scenes: ${{ steps.count.outputs.scenes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Periksa secrets
+        if: inputs.source == 'private'
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Secret PROJECT_REPO_TOKEN belum dibuat"; exit 1; }
+          [ "${#PASSWORD}" -ge 12 ] || { echo "::error::Secret ARTIFACT_PASSWORD wajib, minimal 12 karakter"; exit 1; }
+
+      - name: Ambil video-project (private)
+        if: inputs.source == 'private'
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          REPO: ${{ vars.PROJECT_REPO || format('{0}/video-project', github.repository_owner) }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$REPO.git" "$RUNNER_TEMP/project" > /dev/null 2>&1 \
+            || { echo "::error::Gagal mengambil video-project. Periksa token dan nama repo."; exit 1; }
+
+      - name: Tentukan folder proyek
+        run: |
+          if [ "$SOURCE" = "private" ]; then
+            echo "DIR=$RUNNER_TEMP/project/$PROJECT" >> "$GITHUB_ENV"
+            echo "PRIV=--private" >> "$GITHUB_ENV"
+          else
+            echo "DIR=examples/demo" >> "$GITHUB_ENV"
+            echo "PRIV=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Hitung adegan
+        id: count
+        run: |
+          LIST=$(python3 render.py --project "$DIR" --count 2>/dev/null) \
+            || { echo "::error::project.json tidak bisa dibaca. Periksa nama folder."; exit 1; }
+          echo "scenes=$LIST" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: ${{ fromJSON(needs.plan.outputs.scenes) }}
+    env:
+      SCENE: ${{ matrix.scene }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Pasang alat render
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg p7zip-full fonts-dejavu-core libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxkbcommon0 libsm6 libice6 > /dev/null
+          pip install -q -r requirements.txt
+
+      - name: Ambil video-project (private)
+        if: inputs.source == 'private'
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          REPO: ${{ vars.PROJECT_REPO || format('{0}/video-project', github.repository_owner) }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$REPO.git" "$RUNNER_TEMP/project" > /dev/null 2>&1 \
+            || { echo "::error::Gagal mengambil video-project. Periksa token dan nama repo."; exit 1; }
+
+      - name: Tentukan folder proyek
+        run: |
+          if [ "$SOURCE" = "private" ]; then
+            echo "DIR=$RUNNER_TEMP/project/$PROJECT" >> "$GITHUB_ENV"
+            echo "PRIV=--private" >> "$GITHUB_ENV"
+          else
+            echo "DIR=examples/demo" >> "$GITHUB_ENV"
+            echo "PRIV=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Render adegan
+        run: python render.py --project "$DIR" --mode "$MODE" --resolution "$RESOLUTION" --only "$SCENE" $PRIV
+
+      - name: Siapkan potongan
+        if: always()
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          [ -d out ] || exit 0
+          mkdir -p kirim gagal
+          SEG=$(printf 'seg_%04d.mov' "$SCENE")
+          if [ "$SOURCE" != "private" ]; then
+            if [ -f "out/$SEG" ]; then cp "out/$SEG" kirim/; else cp out/log.txt gagal/; fi
+          elif [ -f "out/$SEG" ]; then
+            (cd out && 7z a -t7z -mx=0 -mhe=on -p"$PASSWORD" "../kirim/seg-$SCENE.7z" "$SEG" > /dev/null)
+          else
+            (cd out && 7z a -t7z -mx=0 -mhe=on -p"$PASSWORD" "../gagal/log-$SCENE.7z" log.txt > /dev/null)
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: seg-${{ matrix.scene }}
+          path: kirim/
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-${{ matrix.scene }}
+          path: gagal/
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
+
+  gabung:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Pasang alat
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg p7zip-full fonts-dejavu-core > /dev/null
+          pip install -q -r requirements.txt
+
+      - name: Ambil video-project (private)
+        if: inputs.source == 'private'
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          REPO: ${{ vars.PROJECT_REPO || format('{0}/video-project', github.repository_owner) }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$REPO.git" "$RUNNER_TEMP/project" > /dev/null 2>&1 \
+            || { echo "::error::Gagal mengambil video-project. Periksa token dan nama repo."; exit 1; }
+
+      - name: Tentukan folder proyek
+        run: |
+          if [ "$SOURCE" = "private" ]; then
+            echo "DIR=$RUNNER_TEMP/project/$PROJECT" >> "$GITHUB_ENV"
+            echo "PRIV=--private" >> "$GITHUB_ENV"
+          else
+            echo "DIR=examples/demo" >> "$GITHUB_ENV"
+            echo "PRIV=" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: masuk
+
+      - name: Buka potongan
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          mkdir -p out
+          if [ "$SOURCE" = "private" ]; then
+            for f in masuk/*.7z; do 7z x -y -p"$PASSWORD" -oout "$f" > /dev/null; done
+          else
+            cp masuk/*.mov out/
+          fi
+
+      - name: Gabungkan
+        run: python render.py --project "$DIR" --mode "$MODE" --resolution "$RESOLUTION" --assemble $PRIV
+
+      - name: Kunci hasil dengan kata sandi
+        if: always() && inputs.source == 'private'
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          [ -d out ] || exit 0
+          cd out
+          if [ -f "$MODE.mp4" ]; then FILE="$MODE.mp4"; else FILE="log.txt"; fi
+          7z a -t7z -mx=0 -mhe=on -p"$PASSWORD" ../result.7z "$FILE" > /dev/null
+
+      - name: Unggah hasil demo
+        if: inputs.source == 'demo'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.mode }}
+          path: out/${{ inputs.mode }}.mp4
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Unggah hasil terkunci
+        if: always() && inputs.source == 'private'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-terkunci
+          path: result.7z
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+      - name: Bersihkan
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/project" out masuk result.7z
