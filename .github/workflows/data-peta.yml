@@ -1,0 +1,83 @@
+name: Data Peta
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unduh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pillow
+      - name: Unduh citra dan elevasi
+        run: |
+          cat > fetch.py <<'PY'
+          import io, json, math, os, time, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          from PIL import Image
+          Image.MAX_IMAGE_PIXELS = None
+          IMG = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg"
+          DEM = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+          # nama, sumber, zoom, bujur barat, lintang selatan, bujur timur, lintang utara
+          JOBS = [("img_region", IMG, 8, 108, -13, 140, 11), ("img_sul", IMG, 10, 118.4, -6.2, 126.0, 2.3),
+                  ("img_hal", IMG, 11, 127.0, -1.2, 129.3, 2.5), ("dem_region", DEM, 8, 108, -13, 140, 11),
+                  ("dem_sul", DEM, 9, 118.4, -6.2, 126.0, 2.3), ("dem_hal", DEM, 10, 127.0, -1.2, 129.3, 2.5)]
+          def tile(url):
+              for i in range(5):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "video-edukasi/1.0"})
+                      return Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=60).read())).convert("RGB")
+                  except Exception as e:
+                      if i == 4:
+                          raise RuntimeError(f"gagal: {url} ({e})")
+                      time.sleep(3 * (i + 1))
+          os.makedirs("mapdata", exist_ok=True)
+          meta = {}
+          for name, src, z, w, s, e, n in JOBS:
+              k = 2 ** z
+              tx = lambda lon: int((lon + 180) / 360 * k)
+              ty = lambda lat: int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * k)
+              x0, x1, y0, y1 = tx(w), tx(e), ty(n), ty(s)
+              keys = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+              print(name, len(keys), "tile", flush=True)
+              canvas = Image.new("RGB", ((x1 - x0 + 1) * 256, (y1 - y0 + 1) * 256))
+              with ThreadPoolExecutor(8) as ex:
+                  for (x, y), im in zip(keys, ex.map(lambda q: tile(src.format(z=z, x=q[0], y=q[1])), keys)):
+                      canvas.paste(im, ((x - x0) * 256, (y - y0) * 256))
+              if src == IMG:
+                  path = f"mapdata/{name}.jpg"
+                  canvas.save(path, quality=90)
+              else:
+                  path = f"mapdata/{name}.png"
+                  canvas.save(path, optimize=True)
+              meta[name] = {"z": z, "x0": x0, "y0": y0, "size": canvas.size, "file": os.path.basename(path)}
+              mb = os.path.getsize(path) / 1e6
+              print(path, canvas.size, f"{mb:.0f} MB", flush=True)
+              if mb > 95:   # batas GitHub 100 MB per file: pecah
+                  data = open(path, "rb").read()
+                  parts = []
+                  for i in range(0, len(data), 90_000_000):
+                      p = f"{path}.part{len(parts)}"
+                      open(p, "wb").write(data[i:i + 90_000_000])
+                      parts.append(os.path.basename(p))
+                  os.remove(path)
+                  meta[name]["parts"] = parts
+          json.dump(meta, open("mapdata/meta.json", "w"), indent=2)
+          PY
+          python fetch.py
+      - name: Simpan ke cabang mapdata
+        run: |
+          mv mapdata /tmp/mapdata
+          git config user.name "data-peta"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan mapdata
+          git rm -rfq .
+          rm -f fetch.py
+          cp /tmp/mapdata/* .
+          git add -A
+          git commit -qm "data peta"
+          git push -f origin mapdata
