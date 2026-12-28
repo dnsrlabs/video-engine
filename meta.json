@@ -1,0 +1,62 @@
+{
+  "img_region": {
+    "z": 8,
+    "x0": 204,
+    "y0": 120,
+    "size": [
+      6144,
+      4608
+    ],
+    "file": "img_region.jpg"
+  },
+  "img_sul": {
+    "z": 10,
+    "x0": 848,
+    "y0": 505,
+    "size": [
+      5888,
+      6400
+    ],
+    "file": "img_sul.jpg"
+  },
+  "img_hal": {
+    "z": 11,
+    "x0": 1746,
+    "y0": 1009,
+    "size": [
+      3584,
+      5632
+    ],
+    "file": "img_hal.jpg"
+  },
+  "dem_region": {
+    "z": 8,
+    "x0": 204,
+    "y0": 120,
+    "size": [
+      6144,
+      4608
+    ],
+    "file": "dem_region.png"
+  },
+  "dem_sul": {
+    "z": 9,
+    "x0": 424,
+    "y0": 252,
+    "size": [
+      3072,
+      3328
+    ],
+    "file": "dem_sul.png"
+  },
+  "dem_hal": {
+    "z": 10,
+    "x0": 873,
+    "y0": 504,
+    "size": [
+      1792,
+      3072
+    ],
+    "file": "dem_hal.png"
+  }
+}
