@@ -1,0 +1,142 @@
+name: Render SU7 Ultra
+
+on:
+  workflow_dispatch:
+    inputs:
+      kualitas:
+        description: "preview = 480p 12fps, final = 1080p 24fps"
+        type: choice
+        options: [preview, final]
+        default: preview
+
+permissions:
+  contents: read
+
+env:
+  WORK: /home/runner/su7
+  FPS: ${{ inputs.kualitas == 'final' && '24' || '12' }}
+  W: ${{ inputs.kualitas == 'final' && '1080' || '480' }}
+  H: ${{ inputs.kualitas == 'final' && '1920' || '854' }}
+  SPP: ${{ inputs.kualitas == 'final' && '24' || '8' }}
+  PARTS: ${{ inputs.kualitas == 'final' && '12' || '3' }}
+
+jobs:
+  siapkan:
+    runs-on: ubuntu-24.04
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - name: Periksa secrets
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Secret PROJECT_REPO_TOKEN belum dibuat"; exit 1; }
+          [ "${#PASSWORD}" -ge 12 ] || { echo "::error::Secret ARTIFACT_PASSWORD minimal 12 karakter"; exit 1; }
+      - id: p
+        run: python3 -c "import json,os;print('parts='+json.dumps(list(range(int(os.environ['PARTS'])))))" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: siapkan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        part: ${{ fromJSON(needs.siapkan.outputs.parts) }}
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - name: Ambil proyek (private)
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          REPO: ${{ vars.PROJECT_REPO || format('{0}/video-project', github.repository_owner) }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$REPO.git" "$RUNNER_TEMP/project" > /dev/null 2>&1 \
+            || { echo "::error::Gagal mengambil video-project. Periksa token dan nama repo."; exit 1; }
+          P="$RUNNER_TEMP/project/projects"
+          ls "$P"/su7-ultra.zip* > /dev/null 2>&1 || { echo "::error::projects/su7-ultra.zip.part1 dan part2 tidak ditemukan"; exit 1; }
+          cat "$P"/su7-ultra.zip* > "$RUNNER_TEMP/p.zip"
+          mkdir -p "$WORK" && unzip -q -o "$RUNNER_TEMP/p.zip" -d "$WORK" || { echo "::error::Zip rusak atau bagiannya kurang"; exit 1; }
+          if [ -f "$P/voiceover.mp3" ]; then cp "$P/voiceover.mp3" "$WORK/"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Pasang pustaka
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg p7zip-full libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxkbcommon0 libsm6 libice6 libgomp1 > /dev/null
+          pip install -q -r "$WORK/requirements.txt"
+      - name: Render adegan
+        run: |
+          cd "$WORK"
+          python fetch.py > fetch.log 2>&1 || { echo "::error::Unduh aset gagal"; tail -n 5 fetch.log; exit 1; }
+          python run.py render ${{ matrix.scene }} > render.log 2>&1 || { echo "::error::Render gagal"; grep -E "Error|line [0-9]" render.log | tail -n 15; exit 1; }
+          echo "bingkai selesai: $(grep -c '^bingkai' render.log || true)"
+      - name: Kunci hasil
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          mkdir -p kirim
+          cd "$WORK"
+          [ -d frames ] || exit 0
+          7z a -t7z -mx=0 -mhe=on -p"$PASSWORD" "$GITHUB_WORKSPACE/kirim/f-${{ matrix.scene }}-${{ matrix.part }}.7z" frames > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: f-${{ matrix.scene }}-${{ matrix.part }}
+          path: kirim/
+          if-no-files-found: ignore
+          retention-days: 1
+          overwrite: true
+
+  gabung:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Ambil proyek (private)
+        env:
+          TOKEN: ${{ secrets.PROJECT_REPO_TOKEN }}
+          REPO: ${{ vars.PROJECT_REPO || format('{0}/video-project', github.repository_owner) }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$REPO.git" "$RUNNER_TEMP/project" > /dev/null 2>&1 \
+            || { echo "::error::Gagal mengambil video-project. Periksa token dan nama repo."; exit 1; }
+          P="$RUNNER_TEMP/project/projects"
+          ls "$P"/su7-ultra.zip* > /dev/null 2>&1 || { echo "::error::projects/su7-ultra.zip.part1 dan part2 tidak ditemukan"; exit 1; }
+          cat "$P"/su7-ultra.zip* > "$RUNNER_TEMP/p.zip"
+          mkdir -p "$WORK" && unzip -q -o "$RUNNER_TEMP/p.zip" -d "$WORK" || { echo "::error::Zip rusak atau bagiannya kurang"; exit 1; }
+          if [ -f "$P/voiceover.mp3" ]; then cp "$P/voiceover.mp3" "$WORK/"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Pasang pustaka
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg p7zip-full libgl1 libegl1 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxkbcommon0 libsm6 libice6 libgomp1 > /dev/null
+          pip install -q -r "$WORK/requirements.txt"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: f-*
+          path: masuk
+          merge-multiple: true
+      - name: Rakit video
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          for f in masuk/*.7z; do 7z x -y -p"$PASSWORD" -o"$WORK" "$f" > /dev/null; done
+          cd "$WORK"
+          python assemble.py > rakit.log 2>&1 || { echo "::error::Perakitan gagal"; grep -E "Error|line [0-9]" rakit.log | tail -n 15; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/hasil"
+          7z a -t7z -mx=0 -mhe=on -p"$PASSWORD" "$GITHUB_WORKSPACE/hasil/su7_ultra_${{ inputs.kualitas }}.7z" su7_ultra.mp4 > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-su7-ultra-${{ inputs.kualitas }}
+          path: hasil/
+          retention-days: 3
